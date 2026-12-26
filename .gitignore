@@ -1,0 +1,12 @@
+node_modules
+dist
+*.local
+.agent_history.log
+.qa-*.pid
+coverage-visual*
+*.mp4
+*.log
+.env
+.env.*
+.DS_Store
+Thumbs.db

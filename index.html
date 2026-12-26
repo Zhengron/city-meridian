@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>城脉 City Meridian</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="view"></canvas>
+      <header id="brand">
+        <div class="mark">城</div>
+        <div>
+          <input id="city-name" aria-label="片区名称" />
+          <p id="brand-note">CBD 社区街区</p>
+        </div>
+      </header>
+      <section id="env"></section>
+      <section id="kpi"></section>
+      <aside id="help"></aside>
+      <aside id="library" hidden></aside>
+      <aside id="inspector"></aside>
+      <div id="focal"></div>
+      <div id="orbit"></div>
+      <p id="status"></p>
+      <nav id="dock"></nav>
+      <p id="hint">左键拖动环视 · 滚轮移动机位 · 定焦点一下切换 · Esc 点选</p>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

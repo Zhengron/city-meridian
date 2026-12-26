@@ -1,0 +1,823 @@
+import { clamp, nice } from './geom'
+import type { Built, Cap, CatalogItem, Flags, GroupId, Size, Suggestion } from './types'
+
+export const GROUP_LABEL: Record<GroupId, string> = {
+  road: '道路',
+  terrain: '水系与地形',
+  zone: '园区范围',
+  park: '公园绿地',
+  home: '住宅',
+  office: '写字楼与商业',
+  civic: '公建',
+  industry: '工业厂房',
+  logistics: '物流园区',
+  port: '海运',
+}
+
+const BUILDING_NOTE = '理论上限：长 1200 m（埃弗雷特工厂量级），宽 800 m，高 1000 m（吉达塔设计高度）。'
+const PARK_NOTE = '理论上限：边长 10 km × 5 km，乔木高 80 m。'
+const ROAD_NOTE = '理论上限：横断面 150 m（Katy Freeway），中心线 200 km，高架桥面 270 m（米约高架桥）。'
+const RIVER_NOTE = '理论上限：河宽 2000 m（长江城市段），水深 100 m。'
+const ZONE_NOTE = '理论上限：范围边长 20 km。'
+
+const BMIN: Size = { length: 4, width: 4, height: 3 }
+const BMAX: Size = { length: 1200, width: 800, height: 1000 }
+const PMIN: Size = { length: 8, width: 8, height: 0.5 }
+const PMAX: Size = { length: 10000, width: 5000, height: 80 }
+
+interface Draft {
+  id: string
+  name: string
+  group: GroupId
+  summary: string
+  floorHeight?: number
+  heightScales?: boolean
+  min?: Size
+  max?: Size
+  anchor: Size
+  cap?: Cap
+  speed?: number
+  flags: Flags
+  limitNote: string
+  suggestions?: Suggestion[]
+  suggest?: 'floor' | 'eave' | 'tree' | 'zone'
+}
+
+function autoSuggest(anchor: Size, min: Size, max: Size, mode: Draft['suggest']): Suggestion[] {
+  const factors =
+    mode === 'floor'
+      ? [
+          [0.6, 0.6, 0.5],
+          [1, 1, 1],
+          [1.6, 1.45, 1.4],
+          [2.5, 2, 2.1],
+        ]
+      : mode === 'zone'
+        ? [
+            [0.5, 0.5, 1],
+            [1, 1, 1],
+            [2, 2, 1],
+            [4, 4, 1],
+          ]
+        : mode === 'tree'
+          ? [
+              [0.55, 0.55, 0.7],
+              [1, 1, 1],
+              [2.2, 2, 1.3],
+              [4, 3, 1.6],
+            ]
+          : [
+              [0.6, 0.6, 0.8],
+              [1, 1, 1],
+              [1.8, 1.6, 1.3],
+              [3, 2.4, 1.8],
+            ]
+  const names = ['小型', '中型', '大型', '旗舰'] as const
+  const ids = ['s', 'm', 'l', 'xl'] as const
+  return factors.map((f, i) => ({
+    id: ids[i],
+    name: names[i],
+    length: clamp(i === 1 ? anchor.length : nice(anchor.length * f[0]), min.length, max.length),
+    width: clamp(i === 1 ? anchor.width : nice(anchor.width * f[1]), min.width, max.width),
+    height: clamp(i === 1 ? anchor.height : nice(anchor.height * f[2]), min.height, max.height),
+  }))
+}
+
+function roadSuggest(widths: number[], heights: number[]): Suggestion[] {
+  const names = ['小型', '中型', '大型', '旗舰'] as const
+  const ids = ['s', 'm', 'l', 'xl'] as const
+  return widths.map((width, i) => ({
+    id: ids[i],
+    name: names[i],
+    length: 0,
+    width,
+    height: heights[Math.min(i, heights.length - 1)],
+  }))
+}
+
+function finish(d: Draft): CatalogItem {
+  const min = d.min ?? BMIN
+  const max = d.max ?? BMAX
+  return {
+    id: d.id,
+    name: d.name,
+    group: d.group,
+    summary: d.summary,
+    floorHeight: d.floorHeight ?? 0,
+    heightScales: d.heightScales ?? false,
+    min,
+    max,
+    limitNote: d.limitNote,
+    anchor: d.anchor,
+    cap: d.cap ?? {},
+    speed: d.speed ?? 0,
+    suggestions: d.suggestions ?? autoSuggest(d.anchor, min, max, d.suggest ?? 'eave'),
+    flags: d.flags,
+  }
+}
+
+const none: Flags = { access: 'none' }
+
+export const CATALOG: CatalogItem[] = [
+  finish({
+    id: 'local',
+    name: '支路',
+    group: 'road',
+    summary: '地块开口的生活性道路。',
+    anchor: { length: 1, width: 16, height: 0 },
+    cap: { pcu: 800 },
+    speed: 30,
+    min: { length: 8, width: 3.5, height: 0 },
+    max: { length: 200000, width: 150, height: 0 },
+    flags: none,
+    limitNote: ROAD_NOTE,
+    suggestions: roadSuggest([8, 16, 24, 40], [0, 0, 0, 0]),
+  }),
+  finish({
+    id: 'collector',
+    name: '次干道',
+    group: 'road',
+    summary: '片区集散。',
+    anchor: { length: 1, width: 32, height: 0 },
+    cap: { pcu: 1800 },
+    speed: 40,
+    min: { length: 8, width: 3.5, height: 0 },
+    max: { length: 200000, width: 150, height: 0 },
+    flags: none,
+    limitNote: ROAD_NOTE,
+    suggestions: roadSuggest([18, 32, 48, 72], [0, 0, 0, 0]),
+  }),
+  finish({
+    id: 'arterial',
+    name: '主干道',
+    group: 'road',
+    summary: '匝道只接入这一级地面道路。',
+    anchor: { length: 1, width: 32, height: 0 },
+    cap: { pcu: 3600 },
+    speed: 50,
+    min: { length: 8, width: 3.5, height: 0 },
+    max: { length: 200000, width: 150, height: 0 },
+    flags: none,
+    limitNote: ROAD_NOTE,
+    suggestions: roadSuggest([24, 32, 56, 90], [0, 0, 0, 0]),
+  }),
+  finish({
+    id: 'express',
+    name: '快速路',
+    group: 'road',
+    summary: '地面全封闭，建筑不能直接开口。',
+    anchor: { length: 1, width: 48, height: 0 },
+    cap: { pcu: 6000 },
+    speed: 80,
+    min: { length: 8, width: 3.5, height: 0 },
+    max: { length: 200000, width: 150, height: 0 },
+    flags: none,
+    limitNote: ROAD_NOTE,
+    suggestions: roadSuggest([32, 48, 72, 120], [0, 0, 0, 0]),
+  }),
+  finish({
+    id: 'elevated',
+    name: '高架路',
+    group: 'road',
+    summary: '可跨越地面路、绿地和河流。',
+    anchor: { length: 1, width: 48, height: 8 },
+    cap: { pcu: 6000 },
+    speed: 80,
+    min: { length: 8, width: 3.5, height: 4.5 },
+    max: { length: 200000, width: 150, height: 270 },
+    flags: none,
+    limitNote: ROAD_NOTE,
+    suggestions: roadSuggest([32, 48, 72, 120], [6, 8, 12, 20]),
+  }),
+  finish({
+    id: 'ramp',
+    name: '匝道',
+    group: 'road',
+    summary: '连接快速路或高架与主干道。',
+    anchor: { length: 1, width: 8, height: 8 },
+    cap: { pcu: 1400 },
+    speed: 40,
+    min: { length: 8, width: 3.5, height: 0 },
+    max: { length: 200000, width: 150, height: 270 },
+    flags: none,
+    limitNote: ROAD_NOTE,
+    suggestions: roadSuggest([6, 8, 12, 18], [4.5, 8, 12, 20]),
+  }),
+  finish({
+    id: 'walk',
+    name: '步行街',
+    group: 'road',
+    summary: '商业和游憩可步行开口，货运不走。',
+    anchor: { length: 1, width: 12, height: 0 },
+    cap: { pcu: 0 },
+    speed: 5,
+    min: { length: 8, width: 3.5, height: 0 },
+    max: { length: 200000, width: 150, height: 0 },
+    flags: none,
+    limitNote: ROAD_NOTE,
+    suggestions: roadSuggest([6, 12, 20, 32], [0, 0, 0, 0]),
+  }),
+  finish({
+    id: 'waterfront',
+    name: '滨海路',
+    group: 'road',
+    summary: '沿岸线的生活性道路。',
+    anchor: { length: 1, width: 28, height: 0 },
+    cap: { pcu: 1600 },
+    speed: 40,
+    min: { length: 8, width: 3.5, height: 0 },
+    max: { length: 200000, width: 150, height: 0 },
+    flags: none,
+    limitNote: ROAD_NOTE,
+    suggestions: roadSuggest([16, 28, 40, 64], [0, 0, 0, 0]),
+  }),
+  finish({
+    id: 'bridge',
+    name: '桥梁',
+    group: 'road',
+    summary: '跨河，恢复被河流切开的地面联系。',
+    anchor: { length: 1, width: 32, height: 8 },
+    cap: { pcu: 3200 },
+    speed: 45,
+    min: { length: 8, width: 3.5, height: 4.5 },
+    max: { length: 200000, width: 150, height: 270 },
+    flags: none,
+    limitNote: ROAD_NOTE,
+    suggestions: roadSuggest([12, 32, 48, 80], [6, 8, 14, 30]),
+  }),
+  finish({
+    id: 'sea-approach',
+    name: '港口引桥',
+    group: 'road',
+    summary: '从高架或快速路系统接到泊位。',
+    anchor: { length: 1, width: 12, height: 8 },
+    cap: { pcu: 800 },
+    speed: 30,
+    min: { length: 8, width: 3.5, height: 4.5 },
+    max: { length: 200000, width: 150, height: 270 },
+    flags: none,
+    limitNote: ROAD_NOTE,
+    suggestions: roadSuggest([8, 12, 16, 24], [6, 8, 12, 20]),
+  }),
+  finish({
+    id: 'river',
+    name: '河流',
+    group: 'terrain',
+    summary: '阻断地面车行。入海即为通海河道。',
+    anchor: { length: 1, width: 32, height: 4 },
+    min: { length: 8, width: 8, height: 0.5 },
+    max: { length: 200000, width: 2000, height: 100 },
+    flags: none,
+    limitNote: RIVER_NOTE,
+    suggestions: roadSuggest([16, 32, 120, 400], [2, 4, 8, 16]),
+  }),
+  finish({
+    id: 'land',
+    name: '陆地',
+    group: 'terrain',
+    summary: '把水面填成可建设用地。',
+    anchor: { length: 32, width: 32, height: 0 },
+    min: { length: 8, width: 8, height: 0 },
+    max: { length: 2000, width: 2000, height: 0 },
+    flags: none,
+    limitNote: '笔刷半径上限 2000 m。',
+    suggestions: roadSuggest([16, 32, 80, 200], [0, 0, 0, 0]),
+  }),
+  finish({
+    id: 'ocean',
+    name: '海洋',
+    group: 'terrain',
+    summary: '可放泊位。涂在陆地上就是向海退滩。',
+    anchor: { length: 64, width: 64, height: 0 },
+    min: { length: 8, width: 8, height: 0 },
+    max: { length: 2000, width: 2000, height: 0 },
+    flags: none,
+    limitNote: '笔刷半径上限 2000 m。',
+    suggestions: roadSuggest([32, 64, 160, 400], [0, 0, 0, 0]),
+  }),
+  finish({
+    id: 'shore',
+    name: '岸线',
+    group: 'terrain',
+    summary: '海陆之间的滩地，可铺滨海路。',
+    anchor: { length: 24, width: 24, height: 0 },
+    min: { length: 8, width: 8, height: 0 },
+    max: { length: 2000, width: 2000, height: 0 },
+    flags: none,
+    limitNote: '笔刷半径上限 2000 m。',
+    suggestions: roadSuggest([12, 24, 48, 96], [0, 0, 0, 0]),
+  }),
+  finish({
+    id: 'zone-home',
+    name: '居住社区',
+    group: 'zone',
+    summary: '住宅应落在这个范围里。',
+    anchor: { length: 600, width: 400, height: 1 },
+    min: { length: 16, width: 16, height: 1 },
+    max: { length: 20000, width: 20000, height: 1 },
+    flags: none,
+    limitNote: ZONE_NOTE,
+    suggest: 'zone',
+  }),
+  finish({
+    id: 'zone-commerce',
+    name: '商业中心',
+    group: 'zone',
+    summary: '商场和社区商业的范围。',
+    anchor: { length: 400, width: 300, height: 1 },
+    min: { length: 16, width: 16, height: 1 },
+    max: { length: 20000, width: 20000, height: 1 },
+    flags: none,
+    limitNote: ZONE_NOTE,
+    suggest: 'zone',
+  }),
+  finish({
+    id: 'zone-office',
+    name: '商务办公',
+    group: 'zone',
+    summary: '写字楼和总部的范围。',
+    anchor: { length: 500, width: 360, height: 1 },
+    min: { length: 16, width: 16, height: 1 },
+    max: { length: 20000, width: 20000, height: 1 },
+    flags: none,
+    limitNote: ZONE_NOTE,
+    suggest: 'zone',
+  }),
+  finish({
+    id: 'zone-industry',
+    name: '工业园区',
+    group: 'zone',
+    summary: '厂房和变电站的范围。',
+    anchor: { length: 700, width: 480, height: 1 },
+    min: { length: 16, width: 16, height: 1 },
+    max: { length: 20000, width: 20000, height: 1 },
+    flags: none,
+    limitNote: ZONE_NOTE,
+    suggest: 'zone',
+  }),
+  finish({
+    id: 'zone-logistics',
+    name: '物流园区',
+    group: 'zone',
+    summary: '仓库、分拨和堆场的范围。',
+    anchor: { length: 640, width: 420, height: 1 },
+    min: { length: 16, width: 16, height: 1 },
+    max: { length: 20000, width: 20000, height: 1 },
+    flags: none,
+    limitNote: ZONE_NOTE,
+    suggest: 'zone',
+  }),
+  finish({
+    id: 'zone-eco',
+    name: '生态绿地',
+    group: 'zone',
+    summary: '成片隔离和游憩用地。',
+    anchor: { length: 400, width: 200, height: 1 },
+    min: { length: 16, width: 16, height: 1 },
+    max: { length: 20000, width: 20000, height: 1 },
+    flags: none,
+    limitNote: ZONE_NOTE,
+    suggest: 'zone',
+  }),
+  finish({
+    id: 'park-major',
+    name: '综合公园',
+    group: 'park',
+    summary: '片区级游憩，也可做工居隔离。',
+    anchor: { length: 64, width: 64, height: 12 },
+    cap: { leisure: 1800, jobs: 12 },
+    min: PMIN,
+    max: PMAX,
+    flags: { access: 'either', leisure: true, buffer: true },
+    limitNote: PARK_NOTE,
+    suggest: 'tree',
+  }),
+  finish({
+    id: 'park-community',
+    name: '社区公园',
+    group: 'park',
+    summary: '住区旁边的日常公园。',
+    anchor: { length: 32, width: 32, height: 8 },
+    cap: { leisure: 360, jobs: 2 },
+    min: PMIN,
+    max: PMAX,
+    flags: { access: 'either', leisure: true, buffer: true },
+    limitNote: PARK_NOTE,
+    suggest: 'tree',
+  }),
+  finish({
+    id: 'park-water',
+    name: '滨水公园',
+    group: 'park',
+    summary: '要贴着河或海，游憩更高。',
+    anchor: { length: 64, width: 32, height: 10 },
+    cap: { leisure: 900, jobs: 6 },
+    min: PMIN,
+    max: PMAX,
+    flags: { access: 'either', leisure: true, buffer: true, waterPark: true },
+    limitNote: PARK_NOTE,
+    suggest: 'tree',
+  }),
+  finish({
+    id: 'green',
+    name: '城市绿地',
+    group: 'park',
+    summary: '防护隔离的基本单元，可连铺。',
+    anchor: { length: 16, width: 16, height: 6 },
+    cap: { leisure: 30 },
+    min: PMIN,
+    max: PMAX,
+    flags: { access: 'either', leisure: true, buffer: true },
+    limitNote: PARK_NOTE,
+    suggest: 'tree',
+  }),
+  finish({
+    id: 'plaza',
+    name: '街角广场',
+    group: 'park',
+    summary: '硬地广场，服务步行街。',
+    anchor: { length: 24, width: 24, height: 1 },
+    cap: { leisure: 100 },
+    min: PMIN,
+    max: PMAX,
+    flags: { access: 'either', leisure: true },
+    limitNote: PARK_NOTE,
+    suggest: 'tree',
+  }),
+  finish({
+    id: 'res-low',
+    name: '低层住区',
+    group: 'home',
+    summary: '一组低层住宅，不是单栋别墅。',
+    floorHeight: 3,
+    anchor: { length: 32, width: 32, height: 9 },
+    cap: { residents: 36 },
+    flags: { access: 'vehicle', home: true, expectZone: 'zone-home' },
+    limitNote: BUILDING_NOTE,
+    suggest: 'floor',
+  }),
+  finish({
+    id: 'res-mid',
+    name: '多层住宅',
+    group: 'home',
+    summary: '板式住宅。',
+    floorHeight: 3,
+    anchor: { length: 32, width: 32, height: 21 },
+    cap: { residents: 126 },
+    flags: { access: 'vehicle', home: true, expectZone: 'zone-home' },
+    limitNote: BUILDING_NOTE,
+    suggest: 'floor',
+  }),
+  finish({
+    id: 'res-high',
+    name: '高层住宅',
+    group: 'home',
+    summary: '裙房加塔楼。',
+    floorHeight: 3,
+    anchor: { length: 32, width: 32, height: 78 },
+    cap: { residents: 312 },
+    flags: { access: 'vehicle', home: true, expectZone: 'zone-home' },
+    limitNote: BUILDING_NOTE,
+    suggest: 'floor',
+  }),
+  finish({
+    id: 'res-talent',
+    name: '人才公寓',
+    group: 'home',
+    summary: '通勤优先匹配写字楼和研发。',
+    floorHeight: 3,
+    anchor: { length: 32, width: 16, height: 36 },
+    cap: { residents: 96 },
+    flags: { access: 'vehicle', home: true, talent: true, expectZone: 'zone-home' },
+    limitNote: BUILDING_NOTE,
+    suggest: 'floor',
+  }),
+  finish({
+    id: 'office-a',
+    name: '甲级写字楼',
+    group: 'office',
+    summary: '标准层办公。中型约 22 层、720 个岗位。',
+    floorHeight: 4,
+    anchor: { length: 32, width: 32, height: 88 },
+    cap: { jobs: 720 },
+    flags: { access: 'vehicle', office: true, expectZone: 'zone-office' },
+    limitNote: BUILDING_NOTE,
+    suggest: 'floor',
+  }),
+  finish({
+    id: 'hq',
+    name: '企业总部',
+    group: 'office',
+    summary: '200 m 内厂房产能 +10%。',
+    floorHeight: 4,
+    anchor: { length: 48, width: 32, height: 56 },
+    cap: { jobs: 640 },
+    flags: { access: 'vehicle', office: true, rd: 0.1, expectZone: 'zone-office' },
+    limitNote: BUILDING_NOTE,
+    suggest: 'floor',
+  }),
+  finish({
+    id: 'mixed',
+    name: '商务综合体',
+    group: 'office',
+    summary: '办公加商业接待。',
+    floorHeight: 4,
+    anchor: { length: 48, width: 32, height: 32 },
+    cap: { jobs: 280, retail: 1600, freight: 24 },
+    flags: { access: 'either', office: true, retail: true, expectZone: 'zone-office' },
+    limitNote: BUILDING_NOTE,
+    suggest: 'floor',
+  }),
+  finish({
+    id: 'lab',
+    name: '科创楼',
+    group: 'office',
+    summary: '200 m 内厂房产能 +5%。',
+    floorHeight: 4,
+    anchor: { length: 32, width: 32, height: 32 },
+    cap: { jobs: 260 },
+    flags: { access: 'vehicle', office: true, rd: 0.05, expectZone: 'zone-office' },
+    limitNote: BUILDING_NOTE,
+    suggest: 'floor',
+  }),
+  finish({
+    id: 'retail',
+    name: '社区商业',
+    group: 'office',
+    summary: '沿街日常消费。',
+    floorHeight: 4,
+    anchor: { length: 32, width: 16, height: 8 },
+    cap: { jobs: 24, retail: 500, freight: 8 },
+    flags: { access: 'either', retail: true, expectZone: 'zone-commerce' },
+    limitNote: BUILDING_NOTE,
+    suggest: 'floor',
+  }),
+  finish({
+    id: 'mall',
+    name: '城市商场',
+    group: 'office',
+    summary: '集中商业，货运需求高。',
+    floorHeight: 4,
+    anchor: { length: 48, width: 32, height: 20 },
+    cap: { jobs: 160, retail: 2800, freight: 36 },
+    flags: { access: 'either', retail: true, expectZone: 'zone-commerce' },
+    limitNote: BUILDING_NOTE,
+    suggest: 'floor',
+  }),
+  finish({
+    id: 'school',
+    name: '小学',
+    group: 'civic',
+    summary: '中型建议 720 个学位。',
+    floorHeight: 4,
+    anchor: { length: 48, width: 32, height: 16 },
+    cap: { seats: 720, jobs: 48 },
+    flags: { access: 'vehicle', school: true },
+    limitNote: BUILDING_NOTE,
+    suggest: 'floor',
+  }),
+  finish({
+    id: 'clinic',
+    name: '社区医院',
+    group: 'civic',
+    summary: '中型建议日门诊 260。',
+    floorHeight: 4,
+    anchor: { length: 32, width: 32, height: 20 },
+    cap: { clinic: 260, jobs: 70 },
+    flags: { access: 'vehicle', clinic: true },
+    limitNote: BUILDING_NOTE,
+    suggest: 'floor',
+  }),
+  finish({
+    id: 'fire',
+    name: '消防站',
+    group: 'civic',
+    summary: '沿路 400 m 覆盖。',
+    floorHeight: 4,
+    anchor: { length: 32, width: 16, height: 8 },
+    cap: { jobs: 16 },
+    flags: { access: 'vehicle', fire: true },
+    limitNote: BUILDING_NOTE,
+    suggest: 'floor',
+  }),
+  finish({
+    id: 'culture',
+    name: '文化馆',
+    group: 'civic',
+    summary: '到访计入游憩。',
+    floorHeight: 4,
+    anchor: { length: 32, width: 32, height: 12 },
+    cap: { leisure: 300, jobs: 18 },
+    flags: { access: 'either', leisure: true },
+    limitNote: BUILDING_NOTE,
+    suggest: 'floor',
+  }),
+  finish({
+    id: 'factory',
+    name: '标准厂房',
+    group: 'industry',
+    summary: '中型日产能 48 吨。高度按檐高影响产能。',
+    heightScales: true,
+    anchor: { length: 64, width: 32, height: 12 },
+    cap: { jobs: 90, output: 48 },
+    flags: { access: 'vehicle', factory: true, noise: true, expectZone: 'zone-industry' },
+    limitNote: BUILDING_NOTE,
+    suggest: 'eave',
+  }),
+  finish({
+    id: 'hall',
+    name: '生产车间',
+    group: 'industry',
+    summary: '更大跨度的联合车间，中型日产能 80 吨。',
+    heightScales: true,
+    anchor: { length: 80, width: 48, height: 16 },
+    cap: { jobs: 140, output: 80 },
+    flags: { access: 'vehicle', factory: true, noise: true, expectZone: 'zone-industry' },
+    limitNote: BUILDING_NOTE,
+    suggest: 'eave',
+  }),
+  finish({
+    id: 'pilot',
+    name: '中试研发楼',
+    group: 'industry',
+    summary: '自带少量产能，并给 200 m 内厂房 +5%。',
+    floorHeight: 4,
+    anchor: { length: 32, width: 32, height: 20 },
+    cap: { jobs: 120, output: 10 },
+    flags: { access: 'vehicle', factory: true, noise: true, rd: 0.05, expectZone: 'zone-industry' },
+    limitNote: BUILDING_NOTE,
+    suggest: 'floor',
+  }),
+  finish({
+    id: 'substation',
+    name: '园区变电站',
+    group: 'industry',
+    summary: '覆盖同一园区或 300 m 内的厂房。没有它，产能减半。',
+    anchor: { length: 32, width: 16, height: 8 },
+    cap: { jobs: 6 },
+    flags: { access: 'vehicle', power: true, expectZone: 'zone-industry' },
+    limitNote: BUILDING_NOTE,
+    suggest: 'eave',
+  }),
+  finish({
+    id: 'ind-support',
+    name: '园区配套楼',
+    group: 'industry',
+    summary: '食堂和便利，服务厂区。',
+    floorHeight: 4,
+    anchor: { length: 32, width: 32, height: 12 },
+    cap: { jobs: 40, retail: 200, freight: 4 },
+    flags: { access: 'vehicle', retail: true, expectZone: 'zone-industry' },
+    limitNote: BUILDING_NOTE,
+    suggest: 'floor',
+  }),
+  finish({
+    id: 'wh',
+    name: '高标仓库',
+    group: 'logistics',
+    summary: '承接厂房出货。中型日吞吐 140 吨。',
+    heightScales: true,
+    anchor: { length: 64, width: 48, height: 18 },
+    cap: { jobs: 36, throughput: 140 },
+    flags: { access: 'vehicle', logistics: true, expectZone: 'zone-logistics' },
+    limitNote: BUILDING_NOTE,
+    suggest: 'eave',
+  }),
+  finish({
+    id: 'hub',
+    name: '分拨中心',
+    group: 'logistics',
+    summary: '250 m 内需要匝道，否则吞吐打六折。',
+    heightScales: true,
+    anchor: { length: 64, width: 64, height: 22 },
+    cap: { jobs: 110, throughput: 240 },
+    flags: { access: 'vehicle', logistics: true, hub: true, expectZone: 'zone-logistics' },
+    limitNote: BUILDING_NOTE,
+    suggest: 'eave',
+  }),
+  finish({
+    id: 'yard',
+    name: '集装箱堆场',
+    group: 'logistics',
+    summary: '300 m 内需要泊位，否则吞吐减半。',
+    heightScales: true,
+    anchor: { length: 80, width: 64, height: 12 },
+    cap: { jobs: 28, throughput: 300 },
+    flags: { access: 'vehicle', logistics: true, yard: true, expectZone: 'zone-logistics' },
+    limitNote: BUILDING_NOTE,
+    suggest: 'eave',
+  }),
+  finish({
+    id: 'cold',
+    name: '冷链仓',
+    group: 'logistics',
+    summary: '优先满足商场和社区商业的货运。',
+    heightScales: true,
+    anchor: { length: 48, width: 32, height: 14 },
+    cap: { jobs: 24, throughput: 70 },
+    flags: { access: 'vehicle', logistics: true, cold: true, expectZone: 'zone-logistics' },
+    limitNote: BUILDING_NOTE,
+    suggest: 'eave',
+  }),
+  finish({
+    id: 'dispatch',
+    name: '调度中心',
+    group: 'logistics',
+    summary: '与物流建筑同园区时，园区吞吐 +10%。',
+    floorHeight: 4,
+    anchor: { length: 32, width: 32, height: 20 },
+    cap: { jobs: 90 },
+    flags: { access: 'vehicle', dispatch: true, expectZone: 'zone-logistics' },
+    limitNote: BUILDING_NOTE,
+    suggest: 'floor',
+  }),
+  finish({
+    id: 'berth',
+    name: '集装箱泊位',
+    group: 'port',
+    summary: '必须靠海。中型日海运 360 吨。',
+    heightScales: true,
+    anchor: { length: 48, width: 16, height: 8 },
+    cap: { jobs: 24, sea: 360 },
+    flags: { access: 'sea', berth: true },
+    limitNote: BUILDING_NOTE,
+    suggest: 'eave',
+  }),
+  finish({
+    id: 'wharf',
+    name: '件杂货码头',
+    group: 'port',
+    summary: '较小的海运泊位，中型日海运 120 吨。',
+    heightScales: true,
+    anchor: { length: 32, width: 16, height: 8 },
+    cap: { jobs: 16, sea: 120 },
+    flags: { access: 'sea', berth: true },
+    limitNote: BUILDING_NOTE,
+    suggest: 'eave',
+  }),
+]
+
+const BY_ID = new Map(CATALOG.map((item) => [item.id, item]))
+
+export function getItem(id: string): CatalogItem {
+  const item = BY_ID.get(id)
+  if (!item) throw new Error('未知元件 ' + id)
+  return item
+}
+
+export function clampSize(id: string, size: Size): Size {
+  const item = getItem(id)
+  return {
+    length: clamp(size.length, item.min.length, item.max.length),
+    width: clamp(size.width, item.min.width, item.max.width),
+    height: clamp(size.height, item.min.height, item.max.height),
+  }
+}
+
+export function measure(id: string, size: Size): Built {
+  const item = getItem(id)
+  const areaRatio =
+    item.anchor.length > 0 && item.anchor.width > 0
+      ? (size.length * size.width) / (item.anchor.length * item.anchor.width)
+      : 0
+  let floors = 0
+  let vertical = 1
+  if (item.floorHeight > 0) {
+    floors = Math.max(1, Math.round(size.height / item.floorHeight))
+    const base = Math.max(1, Math.round(item.anchor.height / item.floorHeight))
+    vertical = floors / base
+  } else if (item.heightScales) {
+    vertical = clamp(size.height / item.anchor.height, 0.5, 4)
+    floors = 1
+  }
+  const scale = areaRatio * vertical
+  const widthRatio = item.anchor.width > 0 ? size.width / item.anchor.width : 0
+  const cap = item.cap
+  return {
+    floors,
+    residents: (cap.residents ?? 0) * scale,
+    jobs: (cap.jobs ?? 0) * scale,
+    retail: (cap.retail ?? 0) * scale,
+    freight: (cap.freight ?? 0) * scale,
+    seats: (cap.seats ?? 0) * scale,
+    clinic: (cap.clinic ?? 0) * scale,
+    leisure: (cap.leisure ?? 0) * scale,
+    output: (cap.output ?? 0) * scale,
+    throughput: (cap.throughput ?? 0) * scale,
+    sea: (cap.sea ?? 0) * scale,
+    pcu: (cap.pcu ?? 0) * widthRatio,
+  }
+}
+
+export const GROUPS: GroupId[] = [
+  'road',
+  'terrain',
+  'zone',
+  'park',
+  'home',
+  'office',
+  'civic',
+  'industry',
+  'logistics',
+  'port',
+]
