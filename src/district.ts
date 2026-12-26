@@ -40,11 +40,11 @@ export function paintDistrict(ctx:CanvasRenderingContext2D,plan:NonNullable<Retu
   const {left,top,width,depth,roads,lots,trees}=plan
   ctx.scale(ctx.canvas.width/width,ctx.canvas.height/depth)
   ctx.translate(-left,-top)
-  ctx.fillStyle='#829961'
+  ctx.fillStyle='#6d8054'
   ctx.fillRect(left,top,width,depth)
   const random=plantRandom('meadow-grain')
   for(let i=0;i<4500;i++){
-    ctx.fillStyle=i%2?'#496f4422':'#bace7920'
+    ctx.fillStyle=i%2?'#3f593926':'#9fb06d22'
     ctx.beginPath()
     ctx.ellipse(left+random()*width,top+random()*depth,2+random()*16,2+random()*9,random()*3,0,Math.PI*2)
     ctx.fill()
@@ -53,8 +53,11 @@ export function paintDistrict(ctx:CanvasRenderingContext2D,plan:NonNullable<Retu
   for(const road of roads){
     ctx.beginPath()
     for(const p of road.points) ctx.lineTo(p.x,p.z)
-    ctx.strokeStyle='#bebcb0'
-    ctx.lineWidth=road.width+11
+    ctx.strokeStyle='#b4b1a6'
+    ctx.lineWidth=road.width+11.5
+    ctx.stroke()
+    ctx.strokeStyle='#cfc9bc'
+    ctx.lineWidth=road.width+9.2
     ctx.stroke()
   }
   for(const p of lots){
@@ -62,26 +65,32 @@ export function paintDistrict(ctx:CanvasRenderingContext2D,plan:NonNullable<Retu
     ctx.translate(p.x,p.z)
     ctx.rotate(p.angle)
     const w=p.length,d=p.width
-    ctx.fillStyle='#bcbdb2'
+    ctx.fillStyle='#b8b6ab'
     ctx.beginPath()
-    ctx.roundRect(-w/2-4,-d/2-4,w+8,d+8,3)
+    ctx.roundRect(-w/2-5.5,-d/2-5.5,w+11,d+11,3.5)
     ctx.fill()
-    ctx.strokeStyle='#ded9c8'
-    ctx.lineWidth=.8
+    ctx.strokeStyle='#d6d0c2'
+    ctx.lineWidth=.9
     ctx.stroke()
-    ctx.shadowColor='#182d34ad'
-    ctx.shadowBlur=8
-    ctx.shadowOffsetX=-3
-    ctx.shadowOffsetY=3
-    ctx.fillStyle='#727e78'
+    // Subtle plaza paving joints around building perimeter
+    ctx.strokeStyle='rgba(92,90,84,0.16)'
+    ctx.lineWidth=.35
+    for(let gx=-w/2-4;gx<=w/2+4;gx+=6) {
+      ctx.beginPath();ctx.lineTo(gx,-d/2-5);ctx.lineTo(gx,d/2+5);ctx.stroke()
+    }
+    ctx.shadowColor='#111e26cc'
+    ctx.shadowBlur=11
+    ctx.shadowOffsetX=-4
+    ctx.shadowOffsetY=4
+    ctx.fillStyle='#5f6a66'
     ctx.fillRect(-w/2,-d/2,w,d)
     ctx.restore()
   }
   for(const p of trees){
-    const shade=ctx.createRadialGradient(p.x,p.z,0,p.x,p.z,5*p.scale)
-    shade.addColorStop(0,'#203d26ad')
-    shade.addColorStop(1,'#32533100')
+    const shade=ctx.createRadialGradient(p.x,p.z,0,p.x,p.z,5.5*p.scale)
+    shade.addColorStop(0,'#172e1dc0')
+    shade.addColorStop(1,'#243d2400')
     ctx.fillStyle=shade
-    ctx.fillRect(p.x-12,p.z-12,24,24)
+    ctx.fillRect(p.x-14,p.z-14,28,28)
   }
 }

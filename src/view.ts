@@ -1,5 +1,6 @@
 import { districtPlan, paintDistrict } from './district'
-import { paintFacadeAtlas, mapFacadeUvs, bakeCanopyTint } from './city-appearance'
+import { paintFacadeAtlas, paintFacadeRoughness, mapFacadeUvs, bakeCanopyTint } from './city-appearance'
+import { EnvironmentCache, buildHorizonBackdrop, createApronTexture, createSkyMaterial, createWaterMaterial, skyPalette } from './environment'
 import { PlantCache } from './plant-cache'
 import { SelectionMask } from './selection-mask'
 import { detailVisible } from './render-lod'
@@ -82,6 +83,10 @@ export class CityView {
   private shadowTarget = new THREE.Vector3(Infinity, Infinity, Infinity)
   private polyfork: PolyforkTemplates | null = null
   private polyforkCity: City | null = null
+  private envCache: EnvironmentCache | null = null
+  private backdrop: THREE.Group | null = null
+  private backdropMat: THREE.MeshStandardMaterial | null = null
+  private sunDir = new THREE.Vector3(0.62, 0.56, 0.55).normalize()
   syncTimings = {terrain:0, roads:0, buildings:0, batch:0, total:0}
   lastSelectionMs = 0
   focal = 24
@@ -95,11 +100,12 @@ export class CityView {
     this.renderer.shadowMap.needsUpdate = true
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping
-    this.renderer.toneMappingExposure = 1.05
+    this.renderer.toneMappingExposure = 1.06
     this.renderer.outputColorSpace = THREE.SRGBColorSpace
-    this.scene.background = new THREE.Color(0x9fd0ee)
-    this.scene.fog = new THREE.Fog(0xc5e4f6, 280, 2100)
-    this.sky = new THREE.Mesh(new THREE.SphereGeometry(1, 28, 16), new THREE.MeshBasicMaterial({ side: THREE.BackSide, depthWrite: false }))
+    this.envCache = new EnvironmentCache(this.renderer)
+    this.scene.background = new THREE.Color(0xc9dff0)
+    this.scene.fog = new THREE.Fog(0xc9dff0, 280, 2100)
+    this.sky = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 20), createSkyMaterial())
     this.sky.scale.setScalar(24000)
     this.sky.raycast = () => {}
     this.scene.add(this.sky)
@@ -124,21 +130,26 @@ export class CityView {
     this.controls.rotateSpeed = 0.75
     this.controls.update()
     this.clampAboveGround()
-    this.hemi = new THREE.HemisphereLight(0xf2f6f8, 0x9a9586, 0.85)
+    this.hemi = new THREE.HemisphereLight(0x9bc4f0, 0x6b6358, 0.62)
     this.scene.add(this.hemi)
-    this.sun = new THREE.DirectionalLight(0xfff4e0, 2.4)
+    this.sun = new THREE.DirectionalLight(0xfff1d6, 3.0)
     this.sun.castShadow = true
     this.sun.shadow.mapSize.set(2048, 2048)
-    this.sun.shadow.normalBias = 0.35
-    this.sun.shadow.bias = -0.00008
+    this.sun.shadow.normalBias = 0.18
+    this.sun.shadow.bias = -0.00012
     this.sun.shadow.camera.near = 10
-    this.sun.shadow.camera.far = 6000
-    const span = 1400
+    this.sun.shadow.camera.far = 5200
+    const span = 920
     this.sun.shadow.camera.left = -span
     this.sun.shadow.camera.right = span
     this.sun.shadow.camera.top = span
     this.sun.shadow.camera.bottom = -span
     this.scene.add(this.sun, this.sun.target)
+    this.waterMat = createWaterMaterial()
+    this.water = new THREE.Mesh(new THREE.PlaneGeometry(WORLD_W + 4000, 2600), this.waterMat)
+    this.water.rotation.x = -Math.PI / 2
+    this.water.position.set(WORLD_W / 2, 0, WORLD_D - 400)
+    this.scene.add(this.water)
     this.applyWeather()
     this.grid = new THREE.GridHelper(WORLD_W, 40, 0xd6b25e, 0xc9c3b6)
     this.grid.position.set(WORLD_W / 2, 0.2, WORLD_D / 2)
@@ -146,21 +157,6 @@ export class CityView {
     ;(this.grid.material as THREE.Material).opacity = 0.18
     this.grid.visible = false
     this.scene.add(this.grid)
-    this.waterMat = new THREE.ShaderMaterial({
-      transparent: true,
-      uniforms: { uTime: { value: 0 } },
-      vertexShader: `varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
-      fragmentShader: `uniform float uTime; varying vec2 vUv;
-        void main(){
-          float w=sin(vUv.x*48.0+uTime)*sin(vUv.y*36.0-uTime*0.7);
-          vec3 deep=vec3(0.08,0.24,0.30); vec3 mid=vec3(0.20,0.45,0.50);
-          gl_FragColor=vec4(mix(deep,mid,w*0.5+0.5),0.94);
-        }`,
-    })
-    this.water = new THREE.Mesh(new THREE.PlaneGeometry(WORLD_W + 4000, 2600), this.waterMat)
-    this.water.rotation.x = -Math.PI / 2
-    this.water.position.set(WORLD_W / 2, 0, WORLD_D - 400)
-    this.scene.add(this.water)
     this.scene.add(this.root)
     this.resize()
     void this.ensurePolyfork()
@@ -340,6 +336,7 @@ export class CityView {
     for (const river of city.rivers) this.addRibbon(river.points, river.width, 0.35, 0.35, this.mat('river', 0x2c758c, 0.15), river.id, opts.selected === river.id)
     const terrainDone=performance.now()
     for (const road of city.roads) this.addRoad(road, opts.selected === road.id)
+    this.addIntersections(city)
     if (opts.draft && opts.draft.length >= 2) {
       this.addRibbon(opts.draft, opts.draftWidth, opts.draftElevated ? 8 : 0.12, opts.draftElevated ? 8 : 0.12, this.mat('draft', 0xd6b25e, 0.35), '', false)
     }
@@ -350,10 +347,30 @@ export class CityView {
     this.batchStatic()
     const batchDone=performance.now()
     this.addTraffic(city, sim)
+    this.syncBackdrop(city)
     this.polyforkCity = city
     this.decoratePolyfork(city)
     if (this.selectionCompatible) this.updateSelection(city, opts.selected, opts.floor)
     this.syncTimings={terrain:terrainDone-started,roads:roadsDone-terrainDone,buildings:buildingsDone-roadsDone,batch:batchDone-buildingsDone,total:performance.now()-started}
+  }
+
+  private syncBackdrop(city: City): void {
+    if (this.backdrop) {
+      this.scene.remove(this.backdrop)
+      this.backdrop.traverse((node) => {
+        const m = node as THREE.Mesh
+        if (m.geometry) m.geometry.dispose()
+        if (m.material && !Array.isArray(m.material)) m.material.dispose()
+        if (m instanceof THREE.InstancedMesh) m.dispose()
+      })
+      this.backdrop = null
+      this.backdropMat = null
+    }
+    this.backdrop = buildHorizonBackdrop(city, (mat) => {
+      this.backdropMat = mat
+      mat.emissiveIntensity = this.weather === 'night' ? 0.14 : 0
+    })
+    this.scene.add(this.backdrop)
   }
 
   /** Selection edits one object, retaining terrain, planting and traffic batches. */
@@ -466,8 +483,13 @@ export class CityView {
     const dt = this.clock.getDelta()
     this.waterMat.uniforms.uTime.value += dt
     const hour = ((city.clockMin % 1440) + 1440) % 1440 / 60
-    const t = (hour - 6) / 12
-    const elev = Math.sin(Math.min(1, Math.max(0, t)) * Math.PI)
+    const t = Math.min(1, Math.max(0, (hour - 6) / 12))
+    const elev = Math.sin(t * Math.PI)
+    const azim = -0.35 + t * 2.45
+    const alt = 0.28 + Math.max(elev, 0.12) * 0.62
+    if (this.sunDir) {
+      this.sunDir.set(Math.cos(azim) * Math.cos(alt), Math.sin(alt), Math.sin(azim) * Math.cos(alt)).normalize()
+    }
     this.applyWeather(elev)
     const target = this.controls.target
     const now = performance.now()
@@ -476,7 +498,8 @@ export class CityView {
       this.shadowAt = now
       this.shadowTarget.copy(target)
     }
-    this.sun.position.set(target.x + 700, 400 + Math.max(elev, 0.2) * 1600, target.z + 420)
+    const sd = this.sunDir ?? new THREE.Vector3(0.62, 0.56, 0.55).normalize()
+    this.sun.position.set(target.x + sd.x * 1650, Math.max(320, sd.y * 1650), target.z + sd.z * 1650)
     this.sun.target.position.set(target.x, 0, target.z)
     this.sun.target.updateMatrixWorld()
     this.sky.position.copy(this.camera.position)
@@ -533,7 +556,7 @@ export class CityView {
       const kind = baked[i]
       const x=i%cols, z=Math.floor(i/cols)
       const n = Math.round(4*Math.sin(x*.16+2*Math.cos(z*.13))*Math.cos(z*.19+x*.08)+8*(groundRandom()-.5))
-      const color = kind === OCEAN ? [0, 0, 0, 0] : kind === RIVER ? [44, 117, 140, 255] : kind === SHORE ? [214, 196, 164, 255] : [107+n, 133+n, 86+Math.round(n*.6), 255]
+      const color = kind === OCEAN ? [0, 0, 0, 0] : kind === RIVER ? [44, 117, 140, 255] : kind === SHORE ? [208, 192, 162, 255] : [96+n, 114+n, 78+Math.round(n*.6), 255]
       const o = i * 4
       img.data[o] = color[0]
       img.data[o + 1] = color[1]
@@ -553,9 +576,14 @@ export class CityView {
     land.position.set((cols * cell) / 2, 0.02, (rows * cell) / 2)
     land.receiveShadow = true
     this.root.add(land)
+    let apronMat = this.shared.get('apron') as THREE.MeshStandardMaterial | undefined
+    if (!apronMat) {
+      apronMat = new THREE.MeshStandardMaterial({ color: 0xffffff, map: createApronTexture(), roughness: 1, metalness: 0 })
+      this.shared.set('apron', apronMat)
+    }
     const apron = new THREE.Mesh(
       new THREE.PlaneGeometry(24000, 20000),
-      this.mat('apron', 0x8b917f, 1),
+      apronMat,
     )
     apron.rotation.x = -Math.PI / 2
     apron.position.set(WORLD_W / 2, -0.08, WORLD_D / 2)
@@ -636,18 +664,79 @@ export class CityView {
       const dx = q.x - p.x
       const dz = q.z - p.z
       const len = Math.hypot(dx, dz) || 1
+      const nx = -dz / len
+      const nz = dx / len
       const side = i % 2 === 0 ? 1 : -1
-      const x = p.x + (-dz / len) * side * (width / 2 + 2.3)
-      const z = p.z + (dx / len) * side * (width / 2 + 2.3)
-      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.18, 7.2, 6), this.mat('lamp', 0x2c3136, 0.45))
+      const x = p.x + nx * side * (width / 2 + 2.3)
+      const z = p.z + nz * side * (width / 2 + 2.3)
+      const heading = Math.atan2(dx, dz)
+      const poleMat = this.mat('lamp', 0x262c32, 0.38)
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.17, 7.2, 6), poleMat)
       pole.position.set(x, 3.6, z)
       this.root.add(pole)
-      const headMat = this.mat('lamp-head', 0xf4e4bc, 0.35)
-      headMat.emissive.set(0xf4e4bc)
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.1, 0.1), poleMat)
+      arm.position.set(x - nx * side * 0.72, 7.12, z - nz * side * 0.72)
+      arm.rotation.y = heading
+      this.root.add(arm)
+      const headMat = this.mat('lamp-head', 0xf6e6c0, 0.32)
+      headMat.emissive.set(0xf6d89a)
       headMat.emissiveIntensity = 0.55
-      const head = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.16, 0.35), headMat)
-      head.position.set(x, 7.2, z)
+      const head = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.14, 0.32), headMat)
+      head.position.set(x - nx * side * 1.35, 7.06, z - nz * side * 1.35)
+      head.rotation.y = heading
       this.root.add(head)
+    }
+  }
+
+  /** Adds crisp zebra crosswalks at surface road intersections (batched into lane-white). */
+  private addIntersections(city: City): void {
+    const surfaceRoads = city.roads.filter(
+      (r) => !['elevated', 'sea-approach', 'bridge', 'ramp', 'walk'].includes(r.catalogId) && r.points.length >= 2,
+    )
+    const markMat = this.mat('lane-white', 0xefece4, 0.65)
+    const seen = new Set<string>()
+    for (let i = 0; i < surfaceRoads.length; i++) {
+      const a = surfaceRoads[i]
+      for (let j = i + 1; j < surfaceRoads.length; j++) {
+        const b = surfaceRoads[j]
+        const a0 = a.points[0], a1 = a.points[a.points.length - 1]
+        const b0 = b.points[0], b1 = b.points[b.points.length - 1]
+        const dax = a1.x - a0.x, daz = a1.z - a0.z
+        const dbx = b1.x - b0.x, dbz = b1.z - b0.z
+        const denom = dax * dbz - daz * dbx
+        if (Math.abs(denom) < 1e-3) continue
+        const t = ((b0.x - a0.x) * dbz - (b0.z - a0.z) * dbx) / denom
+        const u = ((b0.x - a0.x) * daz - (b0.z - a0.z) * dax) / denom
+        if (t < 0.01 || t > 0.99 || u < 0.01 || u > 0.99) continue
+        const ix = a0.x + t * dax
+        const iz = a0.z + t * daz
+        const key = `${Math.round(ix / 8)},${Math.round(iz / 8)}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        const addZebra = (dirX: number, dirZ: number, roadW: number, crossW: number) => {
+          const len = Math.hypot(dirX, dirZ) || 1
+          const ux = dirX / len, uz = dirZ / len
+          const nx = -uz, nz = ux
+          const heading = Math.atan2(ux, uz)
+          const stripeCount = Math.max(3, Math.floor((roadW - 2.4) / 1.5))
+          for (const side of [-1, 1]) {
+            const dist = crossW / 2 + 2.6
+            const cx = ix + ux * side * dist
+            const cz = iz + uz * side * dist
+            for (let k = 0; k < stripeCount; k++) {
+              const frac = stripeCount === 1 ? 0 : k / (stripeCount - 1) - 0.5
+              const off = frac * (roadW - 2.8)
+              const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.03, 2.8), markMat)
+              stripe.position.set(cx + nx * off, 0.215, cz + nz * off)
+              stripe.rotation.y = heading
+              stripe.receiveShadow = true
+              this.root.add(stripe)
+            }
+          }
+        }
+        addZebra(dax, daz, a.width, b.width)
+        addZebra(dbx, dbz, b.width, a.width)
+      }
     }
   }
 
@@ -721,6 +810,21 @@ export class CityView {
       group.add(pad)
       if (stone) this.addBenches(group, place.length, place.width)
       else if (item.group === 'park') {
+        // Framed stone sidewalk border grounds the park organically into the street grid
+        const curbMat = this.mat('park-curb', 0xc2bab0, 0.9)
+        const bw = 2.2
+        for (const sz of [-1, 1]) {
+          const edge = new THREE.Mesh(new THREE.BoxGeometry(place.length + bw * 2, 0.32, bw), curbMat)
+          edge.position.set(0, 0.24, sz * (place.width / 2 + bw / 2))
+          edge.receiveShadow = true
+          group.add(edge)
+        }
+        for (const sx of [-1, 1]) {
+          const edge = new THREE.Mesh(new THREE.BoxGeometry(bw, 0.32, place.width), curbMat)
+          edge.position.set(sx * (place.length / 2 + bw / 2), 0.24, 0)
+          edge.receiveShadow = true
+          group.add(edge)
+        }
         this.addTrees(group, place.length, place.width)
         for (const route of parkPaths(place.length,place.width)) for(let i=1;i<route.points.length;i++) {
           const a=route.points[i-1], b=route.points[i]
@@ -778,8 +882,35 @@ export class CityView {
         }
       }
       const top = slices[slices.length - 1]
-      if (top && (floor == null || floor >= top.index) && place.height > 36 && item.group === 'home') {
-        this.addRoof(group, top.y0 + top.height, top.length, top.width, form)
+      if (top && (floor == null || floor >= top.index)) {
+        if (place.height > 36 && item.group === 'home') {
+          this.addRoof(group, top.y0 + top.height, top.length, top.width, form)
+        } else if (item.group !== 'office' && item.group !== 'industry' && place.height >= 8) {
+          // Crisp parapet rim & subtle HVAC units break flat mid-rise/commercial roof boxes
+          const roofY = top.y0 + top.height
+          const parMat = this.mat('parapet', 0xbab6ac, 0.78)
+          const ph = 0.85, pt = 0.55
+          for (const sz of [-1, 1]) {
+            const p = new THREE.Mesh(new THREE.BoxGeometry(top.length, ph, pt), parMat)
+            p.position.set(0, roofY + ph / 2, sz * (top.width / 2 - pt / 2))
+            p.castShadow = true
+            p.receiveShadow = true
+            group.add(p)
+          }
+          for (const sx of [-1, 1]) {
+            const p = new THREE.Mesh(new THREE.BoxGeometry(pt, ph, Math.max(0.5, top.width - pt * 2)), parMat)
+            p.position.set(sx * (top.length / 2 - pt / 2), roofY + ph / 2, 0)
+            p.castShadow = true
+            p.receiveShadow = true
+            group.add(p)
+          }
+          if (top.length >= 16 && top.width >= 12) {
+            const hvac = new THREE.Mesh(new THREE.BoxGeometry(Math.min(5.5, top.length * 0.2), 1.4, Math.min(4.2, top.width * 0.2)), this.mat('mech', 0x9aa3a8, 0.42))
+            hvac.position.set(top.length * 0.14, roofY + 0.7, -top.width * 0.12)
+            hvac.castShadow = true
+            group.add(hvac)
+          }
+        }
       }
       const tower = slices.filter((s) => s.use === '标准层')
       const towerShown = tower.filter((s) => floor == null || s.index <= floor)
@@ -1166,37 +1297,68 @@ export class CityView {
   }
 
   private applyWeather(dayElev = 0.75): void {
+    const pal = skyPalette(this.weather)
     const look = weatherLook(this.weather)
-    const skyMat = this.sky.material as THREE.MeshBasicMaterial
-    const map = skyTexture(look.top, look.horizon)
-    if (skyMat.map !== map) {
-      skyMat.map = map
-      skyMat.needsUpdate = true
+    const sd = this.sunDir ?? new THREE.Vector3(0.62, 0.56, 0.55).normalize()
+    const skyMat = this.sky.material as THREE.ShaderMaterial | THREE.MeshBasicMaterial
+    if ('uniforms' in skyMat && skyMat.uniforms?.uTop) {
+      skyMat.uniforms.uTop.value.setHex(pal.top)
+      skyMat.uniforms.uMid.value.setHex(pal.mid)
+      skyMat.uniforms.uHorizon.value.setHex(pal.horizon)
+      skyMat.uniforms.uSunColor.value.setHex(pal.sunColor)
+      skyMat.uniforms.uSunDir.value.copy(sd)
+      skyMat.uniforms.uSunIntensity.value = pal.sunIntensity
+      skyMat.uniforms.uCloudOpacity.value = pal.cloudOpacity
+      skyMat.uniforms.uNight.value = pal.night ? 1.0 : 0.0
+    } else {
+      const basic = skyMat as THREE.MeshBasicMaterial
+      const map = skyTexture(look.top, look.horizon)
+      if (basic.map !== map) {
+        basic.map = map
+        basic.needsUpdate = true
+      }
     }
     const near = this.weather === 'fog' ? 40 : this.weather === 'rain' ? 140 : this.fogNear
     const far = this.weather === 'fog' ? 560 : this.weather === 'rain' ? 1500 : this.fogFar
     const fog = this.scene.fog as THREE.Fog | null
-    if (!fog || fog.near !== near || fog.far !== far || fog.color.getHex() !== look.fog) this.scene.fog = new THREE.Fog(look.fog, near, far)
-    if (!(this.scene.background instanceof THREE.Color)) this.scene.background = new THREE.Color(look.horizon)
-    else this.scene.background.set(look.horizon)
+    if (!fog || fog.near !== near || fog.far !== far || fog.color.getHex() !== pal.fog) this.scene.fog = new THREE.Fog(pal.fog, near, far)
+    if (!(this.scene.background instanceof THREE.Color)) this.scene.background = new THREE.Color(pal.horizon)
+    else this.scene.background.setHex(pal.horizon)
     const night = this.weather === 'night'
-    const sunScale = night ? 0.22 : this.weather === 'overcast' || this.weather === 'rain' ? 0.35 : this.weather === 'fog' ? 0.22 : this.weather === 'cloudy' ? 0.7 : 1
-    this.sun.intensity = (0.45 + Math.max(dayElev, night ? 0 : 0.35) * 2.1) * sunScale
-    this.sun.color.set(night ? 0xb9c7e6 : this.weather === 'rain' ? 0xd5d8dc : 0xfff4e0)
-    this.hemi.intensity = night ? 0.83 : this.weather === 'overcast' ? 0.96 : 1.17
-    this.hemi.color.set(night ? 0x769cce : look.top)
-    this.hemi.groundColor.set(night ? 0x14110e : 0x9a9586)
+    if (this.envCache) {
+      this.scene.environment = this.envCache.get(this.weather, sd)
+      this.scene.environmentIntensity = night ? 0.65 : this.weather === 'rain' ? 0.95 : this.weather === 'overcast' ? 0.85 : 1.05
+    }
+    const sunScale = night ? 0.2 : this.weather === 'overcast' || this.weather === 'rain' ? 0.28 : this.weather === 'fog' ? 0.18 : this.weather === 'cloudy' ? 0.68 : 1.0
+    this.sun.intensity = (0.75 + Math.max(dayElev, night ? 0.1 : 0.42) * 2.55) * sunScale
+    this.sun.color.setHex(night ? 0x9bb8e8 : this.weather === 'rain' ? 0xcfd6dc : this.weather === 'sunny' ? 0xfff0d2 : 0xfff4e0)
+    this.hemi.intensity = night ? 0.52 : this.weather === 'overcast' ? 0.92 : this.weather === 'cloudy' ? 0.78 : 0.62
+    this.hemi.color.setHex(night ? 0x4d6b99 : this.weather === 'sunny' ? 0x9bc4f0 : pal.top)
+    this.hemi.groundColor.setHex(night ? 0x161922 : pal.groundBounce)
     this.rain.visible = this.weather === 'rain'
+    if (this.backdropMat) this.backdropMat.emissiveIntensity = night ? 0.14 : 0
+    if (this.waterMat?.uniforms?.uSunDir) {
+      this.waterMat.uniforms.uSunDir.value.copy(sd)
+      this.waterMat.uniforms.uSunColor.value.setHex(pal.sunColor)
+      this.waterMat.uniforms.uSkyTop.value.setHex(pal.top)
+      this.waterMat.uniforms.uSkyHorizon.value.setHex(pal.horizon)
+      this.waterMat.uniforms.uFogColor.value.setHex(pal.fog)
+      this.waterMat.uniforms.uFogNear.value = near
+      this.waterMat.uniforms.uFogFar.value = far
+      this.waterMat.uniforms.uNight.value = night ? 1.0 : 0.0
+    }
     const asphalt = this.shared.get('asphalt') as THREE.MeshStandardMaterial | undefined
     if (asphalt) {
-      asphalt.roughness = this.weather === 'rain' ? .32 : .94
-      asphalt.color.set(this.weather === 'rain' ? 0x89939e : 0xffffff)
+      asphalt.roughness = this.weather === 'rain' ? 0.16 : 0.92
+      asphalt.metalness = this.weather === 'rain' ? 0.22 : 0.02
+      asphalt.envMapIntensity = this.weather === 'rain' ? 1.35 : 0.55
+      asphalt.color.set(this.weather === 'rain' ? 0x6f7985 : 0xffffff)
     }
     for (const [key, mat] of this.shared) {
       if (key === 'curb-stone' || key === 'park-gravel' || key === 'lamp-head') {
         const light = mat as THREE.MeshStandardMaterial
-        light.emissive.set(key === 'curb-stone' ? 0x46baca : 0xffc880)
-        light.emissiveIntensity = night ? (key === 'lamp-head' ? 2 : .45) : 0
+        light.emissive.set(key === 'curb-stone' ? 0x6b8aa0 : 0xffcf88)
+        light.emissiveIntensity = night ? (key === 'lamp-head' ? 2 : key === 'curb-stone' ? 0.06 : 0.05) : 0
       }
       if (!key.startsWith('facade-')) continue
       const win = mat as THREE.MeshStandardMaterial
@@ -1289,15 +1451,18 @@ export class CityView {
     let mat = this.shared.get(key) as THREE.MeshStandardMaterial | undefined
     if (!mat) {
       const map = facadeTexture(kind)
+      const roughnessMap = facadeRoughnessTexture(kind)
       const glass = kind !== 'masonry'
       mat = new THREE.MeshStandardMaterial({
         color: 0xffffff,
-        metalness: glass ? 0.58 : 0.04,
-        roughness: glass ? 0.28 : 0.84,
+        metalness: glass ? 0.44 : 0.05,
+        roughness: 1.0,
+        roughnessMap,
+        envMapIntensity: glass ? 1.5 : 0.7,
         bumpMap: map,
-        bumpScale: glass ? 0.035 : 0.12,
+        bumpScale: glass ? 0.045 : 0.14,
         map,
-        emissive: glass ? 0xd7e7f2 : 0xffe6cc,
+        emissive: glass ? 0xdbeaf5 : 0xffe6cc,
         emissiveMap: facadeTexture(kind, true),
         emissiveIntensity: 0.08,
       })
@@ -1499,66 +1664,108 @@ function facadeTexture(kind: 'glass' | 'glass-bronze' | 'glass-green' | 'masonry
   return tex
 }
 
+function facadeRoughnessTexture(kind: 'glass' | 'glass-bronze' | 'glass-green' | 'masonry'): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas')
+  canvas.width = 512
+  canvas.height = 640
+  const ctx = canvas.getContext('2d')!
+  paintFacadeRoughness(ctx, kind)
+  const tex = new THREE.CanvasTexture(canvas)
+  tex.wrapS = THREE.RepeatWrapping
+  tex.wrapT = THREE.RepeatWrapping
+  tex.magFilter = THREE.LinearFilter
+  tex.minFilter = THREE.LinearMipmapLinearFilter
+  tex.anisotropy = 8
+  return tex
+}
+
 function paintMasonry(ctx: CanvasRenderingContext2D): void {
-  ctx.fillStyle = '#e7d9c8'
+  ctx.fillStyle = '#ddd2c4'
   ctx.fillRect(0, 0, 256, 320)
-  const brick = ['#c9b39c', '#b7a08a', '#d2bba4']
+  const brick = ['#cbbba8', '#bfa995', '#d5c6b4', '#c5b4a1']
   for (let row = 0; row < 16; row++) {
     const y = row * 20
-    ctx.fillStyle = '#f3ebe1'
-    ctx.fillRect(0, y, 256, 3)
+    ctx.fillStyle = '#ece5dc'
+    ctx.fillRect(0, y, 256, 2)
     const shift = row % 2 === 0 ? 0 : 32
     for (let x = -64; x < 256; x += 64) {
-      ctx.fillStyle = brick[Math.abs(row + Math.floor(x / 32)) % 3]
-      ctx.fillRect(x + shift + 3, y + 3, 58, 14)
+      ctx.fillStyle = brick[Math.abs(row * 3 + Math.floor(x / 32)) % 4]
+      ctx.fillRect(x + shift + 2, y + 2, 60, 16)
     }
   }
-  ctx.fillStyle = '#f4eee6'
+  // Subtle slab-edge ambient occlusion band
+  ctx.fillStyle = 'rgba(38,34,30,0.12)'
+  ctx.fillRect(0, 0, 256, 10)
+  // Recessed stone surround & deep window reveal
+  ctx.fillStyle = '#eae3d9'
   ctx.fillRect(46, 28, 164, 228)
-  ctx.fillStyle = '#2c3840'
+  ctx.fillStyle = '#26323a'
   ctx.fillRect(58, 42, 140, 196)
-  ctx.fillStyle = '#d7e6ee'
+  // Upper panes catch sky tint, lower panes show deeper interior
+  const winGrd = ctx.createLinearGradient(0, 50, 0, 226)
+  winGrd.addColorStop(0, '#c2d8e6')
+  winGrd.addColorStop(0.45, '#7e9eae')
+  winGrd.addColorStop(1, '#4c6573')
+  ctx.fillStyle = winGrd
   ctx.fillRect(66, 50, 56, 82)
   ctx.fillRect(134, 50, 56, 82)
-  ctx.fillStyle = '#8eacb8'
   ctx.fillRect(66, 142, 56, 84)
   ctx.fillRect(134, 142, 56, 84)
-  ctx.fillStyle = '#f7f3ec'
+  // Subtle interior blinds & reveal shadow at top of panes
+  ctx.fillStyle = 'rgba(20,28,34,0.28)'
+  ctx.fillRect(66, 50, 56, 14)
+  ctx.fillRect(134, 50, 56, 14)
+  ctx.fillStyle = 'rgba(245,240,230,0.22)'
+  ctx.fillRect(70, 68, 18, 60)
+  ctx.fillStyle = '#f2ede6'
   ctx.fillRect(54, 236, 148, 8)
-  ctx.fillStyle = '#b7a28c'
-  ctx.fillRect(36, 252, 184, 12)
-  ctx.fillStyle = '#d9cfc2'
-  for (let i = 0; i < 9; i++) ctx.fillRect(48 + i * 18, 268, 2, 18)
+  ctx.fillStyle = '#a89683'
+  ctx.fillRect(36, 252, 184, 10)
+  ctx.fillStyle = '#cfc5b8'
+  for (let i = 0; i < 9; i++) ctx.fillRect(48 + i * 18, 266, 2, 18)
 }
 
 function paintCurtain(ctx: CanvasRenderingContext2D, kind: 'glass' | 'glass-bronze' | 'glass-green'): void {
   const tone = kind === 'glass-bronze'
-    ? { hi: '#f3e6d6', mid: '#c4a88e', lo: '#8d705c', frame: '#efe6dc', spandrel: '#6e6258' }
+    ? { hi: '#d9cfc4', mid: '#9e8a78', lo: '#594b41', frame: '#d6cfc7', spandrel: '#47413c' }
     : kind === 'glass-green'
-      ? { hi: '#e7f3ef', mid: '#8fb8ae', lo: '#5d857c', frame: '#e4eeea', spandrel: '#5c6e6a' }
-      : { hi: '#f4f8fb', mid: '#b9d0dc', lo: '#7ea0b0', frame: '#e7eef2', spandrel: '#7d8b94' }
+      ? { hi: '#cfe4de', mid: '#719b93', lo: '#3d5e59', frame: '#cfd9d6', spandrel: '#3a4a48' }
+      : { hi: '#d6e6f2', mid: '#84a8be', lo: '#48687d', frame: '#d4dde4', spandrel: '#46545e' }
   ctx.fillStyle = tone.frame
   ctx.fillRect(0, 0, 256, 320)
+  // Architectural spandrel panel + crisp shadow groove
   ctx.fillStyle = tone.spandrel
-  ctx.fillRect(4, 292, 248, 24)
-  ctx.fillStyle = '#f7fbfc'
-  ctx.fillRect(4, 290, 248, 3)
-  const grd = ctx.createLinearGradient(0, 8, 30, 280)
+  ctx.fillRect(4, 288, 248, 28)
+  ctx.fillStyle = 'rgba(255,255,255,0.25)'
+  ctx.fillRect(4, 286, 248, 3)
+  ctx.fillStyle = 'rgba(12,18,24,0.35)'
+  ctx.fillRect(4, 289, 248, 4)
+  const grd = ctx.createLinearGradient(0, 8, 20, 280)
   grd.addColorStop(0, tone.hi)
-  grd.addColorStop(0.55, tone.mid)
+  grd.addColorStop(0.52, tone.mid)
   grd.addColorStop(1, tone.lo)
   ctx.fillStyle = grd
   ctx.fillRect(12, 10, 110, 274)
   ctx.fillRect(134, 10, 110, 274)
+  // Interior ceiling slab shadow & recessed depth behind glass
+  ctx.fillStyle = 'rgba(15,24,32,0.28)'
+  ctx.fillRect(12, 10, 110, 26)
+  ctx.fillRect(134, 10, 110, 26)
+  ctx.fillStyle = 'rgba(18,26,34,0.18)'
+  ctx.fillRect(74, 36, 38, 92)
+  ctx.fillRect(166, 148, 52, 86)
+  // Crisp diagonal sky-reflection sheen
+  ctx.fillStyle = 'rgba(255,255,255,0.24)'
+  ctx.fillRect(22, 24, 16, 210)
+  ctx.fillRect(148, 30, 10, 180)
+  // Aluminum mullions & transom with shadow reveal
   ctx.fillStyle = tone.frame
   ctx.fillRect(118, 6, 14, 282)
   ctx.fillRect(8, 146, 240, 8)
-  ctx.fillStyle = 'rgba(255,255,255,0.34)'
-  ctx.fillRect(24, 26, 14, 196)
-  ctx.fillRect(148, 34, 8, 168)
-  ctx.fillStyle = 'rgba(20,28,34,0.18)'
-  ctx.fillRect(78, 22, 36, 84)
-  ctx.fillRect(168, 132, 48, 78)
+  ctx.fillStyle = 'rgba(16,22,28,0.28)'
+  ctx.fillRect(116, 10, 2, 274)
+  ctx.fillRect(132, 10, 2, 274)
+  ctx.fillRect(12, 154, 232, 3)
 }
 
 function asphaltTexture(): THREE.CanvasTexture {
@@ -1566,14 +1773,18 @@ function asphaltTexture(): THREE.CanvasTexture {
   canvas.width = 128
   canvas.height = 128
   const ctx = canvas.getContext('2d')!
-  ctx.fillStyle = '#3c424a'
+  ctx.fillStyle = '#363b42'
   ctx.fillRect(0, 0, 128, 128)
-  for (let i = 0; i < 900; i++) {
-    const g = 48 + ((i * 17) % 28)
+  // Subtle tire-wear wheel tracks along roadway
+  ctx.fillStyle = 'rgba(20,23,28,0.22)'
+  ctx.fillRect(0, 22, 128, 16)
+  ctx.fillRect(0, 88, 128, 16)
+  for (let i = 0; i < 1100; i++) {
+    const g = 42 + ((i * 17) % 30)
     ctx.fillStyle = `rgb(${g},${g + 1},${g + 3})`
     ctx.fillRect((i * 13) % 128, (i * 29) % 128, (i % 3) + 1, 1)
   }
-  ctx.fillStyle = 'rgba(18,20,24,0.45)'
+  ctx.fillStyle = 'rgba(16,18,22,0.38)'
   ctx.fillRect(0, 63, 128, 2)
   const tex = new THREE.CanvasTexture(canvas)
   tex.colorSpace = THREE.SRGBColorSpace
@@ -1581,6 +1792,7 @@ function asphaltTexture(): THREE.CanvasTexture {
   tex.wrapT = THREE.RepeatWrapping
   tex.magFilter = THREE.LinearFilter
   tex.minFilter = THREE.LinearMipmapLinearFilter
+  tex.anisotropy = 4
   return tex
 }
 

@@ -35,6 +35,45 @@ export function paintFacadeAtlas(ctx: CanvasRenderingContext2D,kind:FacadeKind,l
     ctx.restore()
   }
 }
+/** PBR roughness atlas: glossy glass panes vs satin mullions and matte concrete/masonry. */
+export function paintFacadeRoughness(ctx: CanvasRenderingContext2D, kind: FacadeKind): void {
+  for (const room of facadeRooms(kind)) {
+    ctx.save()
+    ctx.translate(room.x * 128, room.y * 160)
+    ctx.scale(0.5, 0.5)
+    if (kind === 'masonry') {
+      // Matte brick/limestone wall (~0.88 roughness)
+      ctx.fillStyle = '#e0e0e0'
+      ctx.fillRect(0, 0, 256, 320)
+      // Slightly smoother window stone trim (~0.72)
+      ctx.fillStyle = '#b8b8b8'
+      ctx.fillRect(46, 28, 164, 228)
+      // Glossy residential window glass (~0.14)
+      ctx.fillStyle = '#242424'
+      ctx.fillRect(66, 50, 56, 82)
+      ctx.fillRect(134, 50, 56, 82)
+      ctx.fillRect(66, 142, 56, 84)
+      ctx.fillRect(134, 142, 56, 84)
+    } else {
+      // Brushed aluminum curtain-wall frame (~0.42)
+      ctx.fillStyle = '#6b6b6b'
+      ctx.fillRect(0, 0, 256, 320)
+      // Satin/matte floor spandrel band (~0.62)
+      ctx.fillStyle = '#9e9e9e'
+      ctx.fillRect(4, 290, 248, 28)
+      // Highly reflective architectural glass panes (~0.10-0.16 subtle per-room variation)
+      const g = Math.round(24 + room.shade * 85)
+      ctx.fillStyle = `rgb(${g},${g},${g})`
+      ctx.fillRect(12, 10, 110, 274)
+      ctx.fillRect(134, 10, 110, 274)
+      // Mullion transom bar stays satin
+      ctx.fillStyle = '#6b6b6b'
+      ctx.fillRect(118, 6, 14, 282)
+      ctx.fillRect(8, 146, 240, 8)
+    }
+    ctx.restore()
+  }
+}
 /** Side UVs keep their physical bay/floor dimensions across the larger atlas. */
 export function mapFacadeUvs(geo:THREE.BufferGeometry,w:number,h:number,d:number,y:number,seed:string,round:boolean):void {
   const uv=geo.getAttribute('uv'),normal=geo.getAttribute('normal')
