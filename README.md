@@ -54,5 +54,5 @@ npm run dev
 ## 第三方致谢与许可说明
 
 - 程序化建筑立面亮度与顶点光效适配自 [THREEx.ProceduralCity](https://github.com/jeromeetienne/threex.proceduralcity)（MIT License），详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
-- 星湾大道少量行道树与屋顶广告牌点缀使用 [Polyfork](https://polyfork.dev/) 米制模型（[许可说明](https://polyfork.dev/licensing)：可商用、免署名，禁止单独再分发素材文件）。
+- 星湾大道近景行道树与屋顶广告牌点缀兼容 [Polyfork](https://polyfork.dev/) 米制模型（`street-tree-0d33f3.glb`、`rooftop-billboard-48a23e.glb`）。遵循其[许可说明](https://polyfork.dev/licensing)（禁止公开仓库再分发原始素材文件），本仓库不包含这些 `.glb` 文件；缺失时参数化城市、路网与仿真功能正常运行，如需显示装饰点缀可自行从官网下载放入 `public/polyfork/`。
 - 本项目源码采用 [MIT License](LICENSE) 开源。

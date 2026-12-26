@@ -10,3 +10,4 @@ coverage-visual*
 .env.*
 .DS_Store
 Thumbs.db
+public/polyfork/*.glb
