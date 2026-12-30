@@ -9,23 +9,25 @@
   <body>
     <div id="app">
       <canvas id="view"></canvas>
-      <header id="brand">
-        <div class="mark">城</div>
-        <div>
-          <input id="city-name" aria-label="片区名称" />
+      <header id="brand" class="panel">
+        <div class="mark" aria-hidden="true">城</div>
+        <div class="brand-body">
+          <div class="brand-title-row">
+            <input id="city-name" aria-label="片区名称" spellcheck="false" />
+          </div>
           <p id="brand-note">CBD 社区街区</p>
         </div>
       </header>
       <section id="env"></section>
       <section id="kpi"></section>
-      <aside id="help"></aside>
+      <aside id="help" hidden></aside>
       <aside id="library" hidden></aside>
       <aside id="inspector"></aside>
       <div id="focal"></div>
       <div id="orbit"></div>
       <p id="status"></p>
       <nav id="dock"></nav>
-      <p id="hint">左键拖动环视 · 滚轮移动机位 · 定焦点一下切换 · Esc 点选</p>
+      <p id="hint"><kbd>左键</kbd>环视 <kbd>滚轮</kbd>推进 <kbd>定焦</kbd>切焦段 <kbd>Esc</kbd>点选</p>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
